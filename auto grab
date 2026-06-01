@@ -1,0 +1,407 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+--// State Variables
+local autoStealEnabled = true
+local stealDelay = 1.30 
+local isStealing = false
+local selectedTargetName = "All Items"
+
+--// Base Logic Functions
+local function isMyPlot(plot)
+    if not plot then return false end
+    local sign = plot:FindFirstChild("PlotSign")
+    if sign then
+        local yourBase = sign:FindFirstChild("YourBase")
+        if yourBase and yourBase:IsA("BillboardGui") and yourBase.Enabled then
+            return true
+        end
+    end
+    return false
+end
+
+local function getRootPart()
+    local char = LocalPlayer.Character
+    return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso"))
+end
+
+local function isValidStealPrompt(prompt)
+    if not prompt or not prompt.Parent or not prompt.Enabled then return false end
+    local state = prompt:GetAttribute("State")
+    local actionText = prompt.ActionText
+    if state == "Steal" or state == "Grab" or actionText == "Steal" or actionText == "Grab" then
+        return true
+    end
+    return false
+end
+
+local function getPromptItemName(prompt)
+    if prompt.ObjectText and prompt.ObjectText ~= "" then
+        return prompt.ObjectText
+    elseif prompt.ActionText and prompt.ActionText ~= "" then
+        return prompt.ActionText
+    end
+    return "Unknown Item"
+end
+
+local function getNearestStealable()
+    local root = getRootPart()
+    if not root then return nil end
+    local nearestPrompt = nil
+    local minDistance = 150 
+    local plots = Workspace:FindFirstChild("Plots")
+    if not plots then return nil end
+    
+    for _, plot in ipairs(plots:GetChildren()) do
+        if isMyPlot(plot) then continue end
+        local podiums = plot:FindFirstChild("AnimalPodiums")
+        if not podiums then continue end
+        for _, podium in ipairs(podiums:GetChildren()) do
+            local base = podium:FindFirstChild("Base")
+            local spawnPoint = base and base:FindFirstChild("Spawn")
+            local attachment = spawnPoint and spawnPoint:FindFirstChild("PromptAttachment")
+            if attachment then
+                for _, child in ipairs(attachment:GetChildren()) do
+                    if child:IsA("ProximityPrompt") and isValidStealPrompt(child) then
+                        local itemName = getPromptItemName(child)
+                        
+                        if selectedTargetName ~= "All Items" and itemName ~= selectedTargetName then
+                            continue 
+                        end
+                        
+                        local dist = (root.Position - child.Parent.WorldPosition).Magnitude
+                        if dist < minDistance then
+                            minDistance = dist
+                            nearestPrompt = child
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nearestPrompt
+end
+
+local function firePromptConnections(prompt, signalName)
+    local connections = getconnections(prompt[signalName])
+    for _, conn in ipairs(connections) do
+        if conn.Function then
+            task.spawn(conn.Function)
+        end
+    end
+end
+
+--// GUI Creation - White & Blue Theme
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AutoGrabHub"
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 99999
+screenGui.Parent = PlayerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 250, 0, 350)
+frame.Position = UDim2.new(0, 30, 0, 350)
+frame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(60, 120, 255)
+stroke.Thickness = 1.2
+stroke.Parent = frame
+
+-- Title Bar Background
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 38)
+topBar.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+topBar.BorderSizePixel = 0
+topBar.Parent = frame
+
+local topCorner = Instance.new("UICorner")
+topCorner.CornerRadius = UDim.new(0, 10)
+topCorner.Parent = topBar
+
+local topHide = Instance.new("Frame")
+topHide.Size = UDim2.new(1, 0, 0, 10)
+topHide.Position = UDim2.new(0, 0, 1, -10)
+topHide.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+topHide.BorderSizePixel = 0
+topHide.Parent = topBar
+
+local title = Instance.new("TextLabel")
+title.Text = "AUTO GRAB"
+title.Size = UDim2.new(1, -40, 1, 0)
+title.Position = UDim2.new(0, 14, 0, 0)
+title.BackgroundTransparency = 1
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = topBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 20, 0, 20)
+closeBtn.Position = UDim2.new(1, -30, 0, 9)
+closeBtn.BackgroundColor3 = Color3.fromRGB(30, 20, 25)
+closeBtn.Text = "×"
+closeBtn.TextColor3 = Color3.fromRGB(255, 100, 120)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 16
+closeBtn.Parent = topBar
+
+local closeCorner = Instance.new("UICorner")
+closeCorner.CornerRadius = UDim.new(0, 6)
+closeCorner.Parent = closeBtn
+
+local guiClosed = false
+closeBtn.MouseButton1Click:Connect(function()
+    guiClosed = true
+    autoStealEnabled = false
+    isStealing = false
+    screenGui:Destroy()
+end)
+
+local status = Instance.new("TextLabel")
+status.Text = "STATUS: IDLE"
+status.Size = UDim2.new(1, -28, 0, 18)
+status.Position = UDim2.new(0, 14, 0, 48)
+status.BackgroundTransparency = 1
+status.TextColor3 = Color3.fromRGB(160, 160, 180)
+status.Font = Enum.Font.GothamBold
+status.TextSize = 9
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Parent = frame
+
+local progressBg = Instance.new("Frame")
+progressBg.Size = UDim2.new(1, -28, 0, 3)
+progressBg.Position = UDim2.new(0, 14, 0, 70)
+progressBg.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+progressBg.BorderSizePixel = 0
+progressBg.Parent = frame
+
+local progressFill = Instance.new("Frame")
+progressFill.Size = UDim2.new(0, 0, 1, 0)
+progressFill.BackgroundColor3 = Color3.fromRGB(60, 120, 255)
+progressFill.BorderSizePixel = 0
+progressFill.Parent = progressBg
+
+local pCorner = Instance.new("UICorner")
+pCorner.CornerRadius = UDim.new(1, 0)
+pCorner.Parent = progressBg
+
+local fCorner = Instance.new("UICorner")
+fCorner.CornerRadius = UDim.new(1, 0)
+fCorner.Parent = progressFill
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(1, -28, 0, 32)
+btn.Position = UDim2.new(0, 14, 0, 82)
+btn.BackgroundColor3 = Color3.fromRGB(28, 28, 36)
+btn.Text = "AUTOMATION: RUNNING"
+btn.TextColor3 = Color3.fromRGB(60, 120, 255)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 11
+btn.Parent = frame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 6)
+btnCorner.Parent = btn
+
+local btnStroke = Instance.new("UIStroke")
+btnStroke.Color = Color3.fromRGB(50, 50, 65)
+btnStroke.Thickness = 1
+btnStroke.Parent = btn
+
+local listTitle = Instance.new("TextLabel")
+listTitle.Text = "TARGET SELECTOR"
+listTitle.Size = UDim2.new(1, -28, 0, 18)
+listTitle.Position = UDim2.new(0, 14, 0, 126)
+listTitle.BackgroundTransparency = 1
+listTitle.TextColor3 = Color3.fromRGB(120, 120, 140)
+listTitle.Font = Enum.Font.GothamBold
+listTitle.TextSize = 9
+listTitle.TextXAlignment = Enum.TextXAlignment.Left
+listTitle.Parent = frame
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Size = UDim2.new(1, -28, 0, 182)
+scrollFrame.Position = UDim2.new(0, 14, 0, 148)
+scrollFrame.BackgroundTransparency = 1
+scrollFrame.BorderSizePixel = 0
+scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollFrame.ScrollBarThickness = 2
+scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(60, 120, 255)
+scrollFrame.Parent = frame
+
+local uiListLayout = Instance.new("UIListLayout")
+uiListLayout.Parent = scrollFrame
+uiListLayout.SortOrder = Enum.SortOrder.Name
+uiListLayout.Padding = UDim.new(0, 6)
+
+uiListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, uiListLayout.AbsoluteContentSize.Y + 5)
+end)
+
+--// Action Logic Execution
+local function executeSteal(prompt)
+    if isStealing or not prompt or not prompt.Parent then return end
+    isStealing = true
+    
+    status.Text = "STEALING: " .. string.upper(getPromptItemName(prompt))
+    firePromptConnections(prompt, "PromptButtonHoldBegan")
+    
+    progressFill.Size = UDim2.new(0, 0, 1, 0)
+    local tween = TweenService:Create(progressFill, TweenInfo.new(stealDelay, Enum.EasingStyle.Linear), {Size = UDim2.new(1, 0, 1, 0)})
+    tween:Play()
+    
+    task.wait(stealDelay)
+    
+    if prompt and prompt.Parent and prompt.Enabled then
+        firePromptConnections(prompt, "Triggered")
+    end
+    
+    progressFill.Size = UDim2.new(0, 0, 1, 0)
+    isStealing = false
+end
+
+btn.MouseButton1Click:Connect(function()
+    autoStealEnabled = not autoStealEnabled
+    btn.Text = autoStealEnabled and "AUTOMATION: RUNNING" or "AUTOMATION: PAUSED"
+    btn.TextColor3 = autoStealEnabled and Color3.fromRGB(60, 120, 255) or Color3.fromRGB(255, 80, 100)
+    btn.BackgroundColor3 = autoStealEnabled and Color3.fromRGB(28, 28, 36) or Color3.fromRGB(45, 30, 35)
+    btnStroke.Color = autoStealEnabled and Color3.fromRGB(50, 50, 65) or Color3.fromRGB(90, 55, 65)
+    if not autoStealEnabled then
+        status.Text = "STATUS: SYSTEM PAUSED"
+        progressFill.Size = UDim2.new(0, 0, 1, 0)
+    end
+end)
+
+--// Dynamic Menu Button Tracking
+local targetButtons = {}
+
+local function updateSelectionVisuals()
+    for name, button in pairs(targetButtons) do
+        if selectedTargetName == name then
+            button.BackgroundColor3 = Color3.fromRGB(60, 120, 255)
+            button.TextColor3 = Color3.fromRGB(255, 255, 255)
+            local strokeChild = button:FindFirstChildOfClass("UIStroke")
+            if strokeChild then strokeChild.Enabled = false end
+        else
+            button.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
+            button.TextColor3 = Color3.fromRGB(170, 170, 185)
+            local strokeChild = button:FindFirstChildOfClass("UIStroke")
+            if strokeChild then strokeChild.Enabled = true end
+        end
+    end
+end
+
+local function addTargetOption(name)
+    if targetButtons[name] then return end
+    
+    local optBtn = Instance.new("TextButton")
+    optBtn.Size = UDim2.new(1, -6, 0, 30)
+    optBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
+    optBtn.Text = "   " .. name
+    optBtn.TextColor3 = Color3.fromRGB(170, 170, 185)
+    optBtn.Font = Enum.Font.GothamMedium
+    optBtn.TextSize = 11
+    optBtn.TextXAlignment = Enum.TextXAlignment.Left
+    optBtn.Parent = scrollFrame
+    
+    local optCorner = Instance.new("UICorner")
+    optCorner.CornerRadius = UDim.new(0, 5)
+    optCorner.Parent = optBtn
+
+    local optStroke = Instance.new("UIStroke")
+    optStroke.Color = Color3.fromRGB(45, 45, 55)
+    optStroke.Thickness = 1
+    optStroke.Parent = optBtn
+    
+    optBtn.MouseButton1Click:Connect(function()
+        selectedTargetName = name
+        updateSelectionVisuals()
+    end)
+    
+    targetButtons[name] = optBtn
+    updateSelectionVisuals()
+end
+
+-- Initialize the primary fallback option immediately
+addTargetOption("All Items")
+
+--// Main Environment Scan & Loop
+task.spawn(function()
+    while not guiClosed do
+        local plots = Workspace:FindFirstChild("Plots")
+        if plots then
+            for _, plot in ipairs(plots:GetChildren()) do
+                if isMyPlot(plot) then continue end
+                local podiums = plot:FindFirstChild("AnimalPodiums")
+                if not podiums then continue end
+                for _, podium in ipairs(podiums:GetChildren()) do
+                    local base = podium:FindFirstChild("Base")
+                    local spawnPoint = base and base:FindFirstChild("Spawn")
+                    local attachment = spawnPoint and spawnPoint:FindFirstChild("PromptAttachment")
+                    if attachment then
+                        for _, child in ipairs(attachment:GetChildren()) do
+                            if child:IsA("ProximityPrompt") and isValidStealPrompt(child) then
+                                local itemName = getPromptItemName(child)
+                                -- Buttons are registered dynamically but never wiped out
+                                addTargetOption(itemName)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        
+        updateSelectionVisuals()
+        
+        if autoStealEnabled and not isStealing then
+            local target = getNearestStealable()
+            if target then
+                executeSteal(target)
+            else
+                if selectedTargetName == "All Items" then
+                    status.Text = "STATUS: SCANNING ENVIRONMENT..."
+                else
+                    status.Text = "STATUS: LOCKED -> [" .. string.upper(selectedTargetName) .. "]"
+                end
+            end
+        end
+        task.wait(0.1)
+    end
+end)
+
+--// Window Dragging Mechanics
+local dragging, dragInput, dragStart, startPos
+frame.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+    end
+end)
+frame.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then dragInput = input end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+frame.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+end)
